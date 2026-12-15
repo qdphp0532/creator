@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Creator</title>
+<style>
+  :root { --bg:#f6f1e8; --ink:#1c1916; --muted:#6b645c; --line:#d9d0c3; --accent:#0f6b5c; --card:#fffdf8; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 "Iowan Old Style","Palatino Linotype",Palatino,serif; color:var(--ink); background:
+    radial-gradient(1200px 600px at 10% -10%, #efe4d2 0%, transparent 55%),
+    radial-gradient(900px 500px at 100% 0%, #e4efe9 0%, transparent 50%),
+    var(--bg); min-height:100vh; }
+  main { max-width:920px; margin:0 auto; padding:32px 20px 64px; }
+  h1 { font-size:2rem; letter-spacing:-.02em; margin:0 0 .25rem; }
+  .sub { color:var(--muted); margin:0 0 1.5rem; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-start; }
+  input, textarea { width:100%; padding:12px 14px; border:1px solid var(--line); border-radius:10px; background:var(--card); font:inherit; }
+  textarea { min-height:110px; resize:vertical; }
+  textarea.tall { min-height:140px; }
+  button { appearance:none; border:0; background:var(--accent); color:#fff; padding:10px 16px; border-radius:999px; font:inherit; cursor:pointer; }
+  button.secondary { background:transparent; color:var(--accent); border:1px solid var(--accent); }
+  button:disabled { opacity:.5; cursor:wait; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-top:16px; }
+  .jobs { display:grid; gap:8px; margin-top:8px; }
+  .job { display:flex; justify-content:space-between; gap:12px; padding:10px 12px; border-radius:10px; border:1px solid transparent; cursor:pointer; }
+  .job:hover, .job.active { border-color:var(--line); background:#faf7f1; }
+  .meta { color:var(--muted); font-size:.9rem; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:999px; background:#e8f3ef; color:var(--accent); font-size:.8rem; }
+  pre, article.md { white-space:pre-wrap; margin:0; }
+  pre { font:13px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .err { color:#9b1c1c; }
+  label.meta { display:block; margin:10px 0 4px; }
+  .stack { display:grid; gap:8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Creator</h1>
+  <p class="sub">本地创作：brief → 可选参考材料 → 主笔 → 发布包。</p>
+  <label for="brief" class="meta">任务说明</label>
+  <textarea id="brief" placeholder="例如：父母第一次独居，怎么选一台好用的电饭煲"></textarea>
+  <label for="mat-title" class="meta">参考材料标题（可选）</label>
+  <input id="mat-title" placeholder="例如：电商页参数摘录 / 用户反馈整理" />
+  <label for="mat-body" class="meta">参考材料正文（可选，写前粘贴）</label>
+  <textarea id="mat-body" class="tall" placeholder="粘贴说明书要点、评测摘录、参数表等。有材料时主笔会先读再写。"></textarea>
+  <div class="row" style="margin-top:12px">
+    <button id="go" onclick="start()">开始写</button>
+    <button class="secondary" type="button" onclick="createOnly()">只建任务</button>
+    <button class="secondary" type="button" onclick="refresh()">刷新列表</button>
+    <span id="status" class="meta"></span>
+  </div>
+  <div class="row" style="align-items:stretch; margin-top:8px">
+    <section class="panel" style="flex:1; min-width:260px">
+      <h2 style="margin:0 0 8px; font-size:1.1rem">任务</h2>
+      <div id="jobs" class="jobs"></div>
+    </section>
+    <section class="panel" style="flex:1.4; min-width:300px">
+      <h2 style="margin:0 0 8px; font-size:1.1rem">正文 / 材料 / 事件</h2>
+      <div id="detail" class="meta">选一个任务，或先提交 brief。</div>
+    </section>
+  </div>
+</main>
+<script>
+let current = null;
+let timer = null;
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, Object.assign({ credentials: 'same-origin' }, opts, {
+    headers: Object.assign({ 'Content-Type': 'application/json' }, (opts.headers || {})),
+  }));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : (res.statusText || 'error'));
+  return data;
+}
+
+async function boot() {
+  const params = new URLSearchParams(location.search);
+  if (params.get('t')) {
+    await api('/api/session?t=' + encodeURIComponent(params.get('t')));
+    history.replaceState({}, '', location.pathname);
+  }
+  const st = await api('/api/status');
+  const key = st.provider && st.provider.key_configured;
+  $('#status').textContent = (key ? 'Key 已配置' : 'Key 未配置') + ' · ' + (st.model || '');
+  await refresh();
+}
+
+async function refresh() {
+  const data = await api('/api/jobs');
+  $('#jobs').innerHTML = data.jobs.map(j => `
+    <div class="job ${j.id === current ? 'active' : ''}" onclick="openJob('${j.id}')">
+      <div>
+        <div>${esc(j.title || j.brief || j.id)}</div>
+        <div class="meta">${esc(j.created_at || '')} · ${esc(j.id)}</div>
+      </div>
+      <span class="pill">${esc(j.status || '')}</span>
+    </div>`).join('') || '<div class="meta">还没有任务</div>';
+}
+
+function formBrief() {
+  const brief = $('#brief').value.trim();
+  if (brief.length < 4) throw new Error('brief 太短');
+  return brief;
+}
+
+function formMaterial() {
+  const title = $('#mat-title').value.trim();
+  const body = $('#mat-body').value.trim();
+  if (!title && !body) return null;
+  if (!title || body.length < 20) throw new Error('材料需要标题，且正文至少约 20 字');
+  return { title, body, kind: 'paste' };
+}
+
+async function createJob(run) {
+  const brief = formBrief();
+  const material = formMaterial();
+  const job = await api('/api/jobs', {
+    method: 'POST',
+    body: JSON.stringify({ brief, run: false }),
+  });
+  if (material) {
+    await api('/api/jobs/' + job.id + '/materials', { method: 'POST', body: JSON.stringify(material) });
+  }
+  if (run) {
+    await api('/api/jobs/' + job.id + '/run', { method: 'POST' });
+  }
+  $('#brief').value = '';
+  $('#mat-title').value = '';
+  $('#mat-body').value = '';
+  return job;
+}
+
+async function start() {
+  $('#go').disabled = true;
+  try {
+    const job = await createJob(true);
+    current = job.id;
+    await openJob(job.id);
+    await refresh();
+  } catch (e) {
+    alert(e.message);
+  } finally {
+    $('#go').disabled = false;
+  }
+}
+
+async function createOnly() {
+  try {
+    const job = await createJob(false);
+    current = job.id;
+    await openJob(job.id);
+    await refresh();
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+async function openJob(id) {
+  current = id;
+  clearInterval(timer);
+  await drawJob();
+  timer = setInterval(drawJob, 2000);
+  refresh();
+}
+
+async function addMaterialToCurrent() {
+  const title = $('#extra-title').value.trim();
+  const body = $('#extra-body').value.trim();
+  if (!title || body.length < 20) return alert('材料需要标题，且正文至少约 20 字');
+  try {
+    await api('/api/jobs/' + current + '/materials', {
+      method: 'POST',
+      body: JSON.stringify({ title, body, kind: 'paste' }),
+    });
+    $('#extra-title').value = '';
+    $('#extra-body').value = '';
+    await drawJob();
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+async function runCurrent() {
+  try {
+    await api('/api/jobs/' + current + '/run', { method: 'POST' });
+    await drawJob();
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+async function drawJob() {
+  if (!current) return;
+  try {
+    const data = await api('/api/jobs/' + current);
+    const j = data.job;
+    const events = (data.events || []).slice(-12).map(e => `${e.at || ''} ${e.kind}`).join('\n');
+    const mats = data.materials || [];
+    const matList = mats.length
+      ? `<ul>${mats.map(m => `<li><b>${esc(m.title)}</b> <span class="meta">${esc(m.chars)} 字 · ${esc(m.id)}</span></li>`).join('')}</ul>`
+      : '<p class="meta">还没有参考材料。</p>';
+    const canEdit = !data.running && !['completed', 'failed'].includes(j.status);
+    const materialForm = canEdit ? `
+      <div class="stack" style="margin-top:12px">
+        <div class="meta">追加材料</div>
+        <input id="extra-title" placeholder="材料标题" />
+        <textarea id="extra-body" class="tall" placeholder="粘贴参考正文"></textarea>
+        <div class="row">
+          <button type="button" class="secondary" onclick="addMaterialToCurrent()">保存材料</button>
+          ${j.status === 'queued' || j.status === 'incomplete' ? '<button type="button" onclick="runCurrent()">开始写</button>' : ''}
+        </div>
+      </div>` : '';
+    $('#detail').innerHTML = `
+      <div><span class="pill">${esc(j.status)}</span> <span class="meta">${esc(j.id)}</span></div>
+      <p class="meta">${esc(j.brief || '')}</p>
+      <h3 style="font-size:1rem;margin:12px 0 4px">参考材料</h3>
+      ${matList}
+      ${materialForm}
+      <h3 style="font-size:1rem;margin:12px 0 4px">${data.article ? '正文' : '事件'}</h3>
+      ${data.article ? `<article class="md">${esc(data.article)}</article>` : `<pre>${esc(events || '等待事件…')}</pre>`}
+      ${j.error ? `<p class="err">${esc(j.error)}</p>` : ''}`;
+    if (['completed', 'failed', 'incomplete'].includes(j.status) && !data.running) clearInterval(timer);
+    if (data.article) refresh();
+  } catch (e) {
+    $('#detail').innerHTML = `<p class="err">${esc(e.message)}</p>`;
+  }
+}
+
+boot().catch(e => { $('#status').textContent = e.message; });
+</script>
+</body>
+</html>
